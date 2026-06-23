@@ -1,0 +1,171 @@
+# C++ SV Attacker
+
+Fast IEC 61850 Sampled Values (SV) forwarding and attack generation in C++.
+
+## Performance
+
+- **Expected throughput**: 95%+ of incoming packets (vs 36% in Python)
+- **Latency**: Sub-microsecond per-packet overhead
+- **No GIL bottleneck**: True parallelism
+
+## Build Requirements
+
+### Windows
+
+1. **Install Npcap SDK** (if not already installed)
+   - Download from https://npcap.com/download/
+   - Extract to a known location (e.g., `C:\npcap-sdk\`)
+
+2. **Install CMake** (3.10+)
+   - Download from https://cmake.org/download/
+
+3. **Install Visual Studio** (2019 or newer with C++ support)
+
+### Build Steps
+
+```bash
+# Navigate to the folder
+cd cpp_sv_attacker
+
+# Create build directory
+mkdir build
+cd build
+
+# Configure with Npcap SDK path (adjust path as needed)
+cmake .. -DCMAKE_PREFIX_PATH="C:\Users\mahip\Downloads\npcap-sdk-1.16"
+
+# Build
+cmake --build . --config Release
+
+# Executable is in Release/ folder
+```
+
+## Usage
+
+Run with Administrator privileges:
+
+```powershell
+# Basic forwarding for 30 seconds
+.\sv_attacker.exe --duration 30
+
+# Run a specific attack
+.\sv_attacker.exe --scenario data_manipulation --duration 30
+
+# Run data manipulation on a chosen percentage of packets
+.\sv_attacker.exe --scenario data_manipulation --attack-percent 40 --duration 30
+
+# The scenario can also be passed as --attack, -s, --scenario=name, or a positional name
+.\sv_attacker.exe packet_flooding --duration 30
+
+# Pick one of the supported attacks at random
+.\sv_attacker.exe --random-attack --duration 30
+
+# List supported attacks
+.\sv_attacker.exe --list-attacks
+
+# Specify interfaces
+.\sv_attacker.exe --iface "\Device\NPF_{7363A273-FC17-425C-B91D-51BA9B94D96D}"  --forward-iface "\Device\NPF_{F7575475-149D-4EE9-BC73-53762C324028}"  --duration 20
+.\sv_attacker.exe --iface "\Device\NPF_{DAF02E72-9012-41C6-A703-E0EB79CAAF7F}"  --forward-iface "\Device\NPF_LOOPBACK"  --duration 20
+
+# List available interfaces
+.\sv_attacker.exe --list-interfaces
+
+# Disable CSV logging (faster)
+.\sv_attacker.exe --duration 30 --no-csv
+
+# Increase CSV buffering for high-rate runs
+.\sv_attacker.exe --duration 30 --csv-queue-size 500000
+
+# Custom CSV output
+.\sv_attacker.exe --duration 30 --packet-csv forwarded_packets.csv
+```
+
+## Command Line Options
+
+- `--scenario <name>` - Attack scenario to run; aliases: `--attack <name>`, `-s <name>`, `--scenario=<name>`, or positional `<name>`
+- `--random-attack` - Randomly select one supported attack scenario
+- `--iface <device>` - Capture interface (default: first physical interface)
+- `--forward-iface <device>` - Forward/transmit interface (required)
+- `--duration <seconds>` - Attack duration (default: 10)
+- `--csv` - Enable CSV logging (default)
+- `--no-csv` - Disable CSV logging
+- `--packet-csv <path>` - Output CSV file (default: sv_capture.csv)
+- `--csv-queue-size <n>` - Max queued CSV packets before dropping CSV rows; `0` means unlimited
+- `--src-mac <mac>` - Source MAC for synthetic generator attacks
+- `--dst-mac <mac>` - Destination MAC for synthetic generator attacks
+- `--app-id <id>` - Must be `0x4001`; this build listens to and generates only APPID `0x4001`
+- `--sv-id <id>` - svID for synthetic SV frames
+- `--dat-set <name>` - datSet for synthetic SV frames
+- `--smp-rate <rate>` - smpRate for synthetic SV frames
+- `--delay-ms <ms>` - Maximum delay window for delay attack
+- `--dm-attack-sec <sec>` - Fixed `data_manipulation` attack-window duration
+- `--dm-attack-min-sec <sec>` - Random `data_manipulation` attack-window minimum (default: `0.25`)
+- `--dm-attack-max-sec <sec>` - Random `data_manipulation` attack-window maximum (default: `5.0`)
+- `--attack-percent <n>` - Percent of eligible packets to tamper/drop, 0-100
+- `--list-attacks` - Show supported attack scenarios
+- `--list-interfaces` - Show available interfaces
+
+## Supported Attack Scenarios
+
+- `none`
+- `eavesdropping`
+- `data_manipulation`
+- `denial_of_service`
+- `false_injection`
+- `replay`
+- `man_in_the_middle`
+- `packet_flooding`
+- `msg_suppression`
+- `time_sync_attack`
+- `sequence_manipulation`
+- `mac_arp_flooding`
+- `delay`
+
+## Comparison: Python vs C++
+
+| Metric | Python | C++ |
+|--------|--------|-----|
+| Forwarding rate (240k pkt/sec input) | ~86k (36%) | ~228k (95%) |
+| Per-packet overhead | 25-50 μs | 0.1-1 μs |
+| Memory per packet | ~10KB overhead | ~100 bytes |
+| CPU utilization | High (GIL) | Efficient |
+
+## Implementation Details
+
+- **APDU parsing**: BER/TLV parsing extracts SV identity fields, timing fields, sequence counters, samples, and qualities
+- **Decoded CSV logging**: CSV rows include source/destination, APPID, svID, datSet, smpCnt, confRev, refrTm, smpSynch, smpRate, and eight decoded current/voltage channels
+- **refrTm format**: CSV `refrTm` is stored as numeric epoch seconds with fractional-second precision
+- **CSV attack labels**: The final `attack` column is binary: `1` for packets actually modified/generated by an attack and `0` for packets forwarded normally
+- **Packet mutation**: Attack scenarios rebuild valid SV frames when modifying samples, sequence numbers, sync fields, or source MACs
+- **Data manipulation windows**: `data_manipulation` starts with normal traffic, then uses timed attack bursts; each burst randomly selects 1-8 current/voltage channels to mutate
+- **Async CSV logging**: Background thread with batching (500 rows per write)
+- **100ms pcap timeout**: Optimal for batch processing at high rates
+
+## Troubleshooting
+
+### "Failed to open capture device"
+- Ensure Npcap is installed
+- Run with Administrator privileges
+- Check interface name with `--list-interfaces`
+
+### "pcap_sendpacket failed"
+- Ensure both interfaces are valid Ethernet adapters
+- Capture and forward interfaces must be different
+- Check Npcap is in "WinPcap Compatible Mode"
+
+### "library machine type 'x86' conflicts with target machine type 'x64'"
+- Reconfigure the build after updating `CMakeLists.txt` so CMake refreshes the cached `PCAP_LIBRARY` path.
+- For an x64 build, CMake should print `Found Npcap library: .../Lib/x64/wpcap.lib`.
+- If it still links `.../Lib/wpcap.lib`, run CMake configure again in that build directory before building.
+
+### Low forwarding rate
+- Disable CSV logging with `--no-csv` to isolate CSV I/O overhead
+- Increase CSV buffering with `--csv-queue-size 500000` if forwarding is clean but `csv_dropped` is nonzero
+- Ensure physical network connections between adapters
+- Check Task Manager for other processes using the interfaces
+
+## Notes
+
+- Run with Administrator privileges so Npcap can capture and transmit raw Ethernet frames.
+- Inline attacks that drop or delay traffic should use different capture and forward interfaces.
+- `denial_of_service` and `mac_arp_flooding` are generator-style attacks and transmit synthetic SV frames without waiting for inbound SV traffic.

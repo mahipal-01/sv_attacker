@@ -1,0 +1,1 @@
+ "C:/Users/mahip/Downloads/npcap-sdk-1.16/Lib/x64/wpcap.lib" -lws2_32 -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 
