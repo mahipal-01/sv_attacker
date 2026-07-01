@@ -1,3 +1,0 @@
-C:\mingw64\bin\cmake.exe -E rm -f CMakeFiles\random_attacker.dir/objects.a
-C:\mingw64\bin\ar.exe qc CMakeFiles\random_attacker.dir/objects.a @CMakeFiles\random_attacker.dir\objects1.rsp
-C:\mingw64\bin\c++.exe -Wl,--whole-archive CMakeFiles\random_attacker.dir/objects.a -Wl,--no-whole-archive -o random_attacker.exe -Wl,--out-implib,librandom_attacker.dll.a -Wl,--major-image-version,0,--minor-image-version,0 @CMakeFiles\random_attacker.dir\linkLibs.rsp

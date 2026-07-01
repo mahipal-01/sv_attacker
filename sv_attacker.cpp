@@ -236,6 +236,7 @@ struct CsvRow {
     uint8_t refrTmQuality = 0;
     double forwardTime = 0.0;
     std::string attack;
+    std::string classification;
 };
 
 struct CsvPacket {
@@ -262,7 +263,8 @@ void write_csv_row(std::ofstream& file, const CsvRow& row) {
     for (const auto& channel : row.channels) file << channel << ",";
     file << std::fixed << std::setprecision(9)
      << row.forwardTime << ","
-     << csv_escape(row.attack)
+     << csv_escape(row.attack) << ","
+     << csv_escape(row.classification)
      << "\n";
 }
 
@@ -287,7 +289,7 @@ private:
             return;
         }
         file << "source,destination,type,appId,length,svID,datSet,smpCnt,confRev,refrTm,refrTmQuality,smpSynch,smpRate,"
-             << "Ia_A,Ib_A,Ic_A,In_A,Va_V,Vb_V,Vc_V,Vn_V,forwardTime,attack\n";
+             << "Ia_A,Ib_A,Ic_A,In_A,Va_V,Vb_V,Vc_V,Vn_V,forwardTime,attack,classification\n";
         file.flush();
 
         std::vector<CsvPacket> batch;
@@ -747,7 +749,7 @@ std::vector<float> mutate_samples(const std::vector<float>& samples, const std::
 
     } else if (mode == "ramp") {
         // Gradually increase value each call to evade threshold-based IDS
-        g_ramp_value += static_cast<float>(current_offset * 0.01);  // scale reused as ramp step size
+        g_ramp_value += static_cast<float>(current_offset * 0.1);  // scale reused as ramp step size
         for (size_t i = 0; i < N; ++i) out[i] = static_cast<float>(out[i] + g_ramp_value);
 
     } else if (mode == "fake_sine") {

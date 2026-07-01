@@ -37,68 +37,94 @@ std::string dataset_label(Scenario scenario, const std::string& mode) {
 }
 
 std::vector<DatasetStage> build_dataset_schedule() {
+    // Balanced 4-class schedule targeting ~50-55k rows per class.
+    //
+    // Estimated rows/s  (at ~4000 pps capture):
+    //   Normal / DM / FDI / MITM / Replay / Seq / Delay / TimeSync  →  4 000
+    //   MsgSupp  (≈50 % drop)                                       →  2 000
+    //   DoS / PacketFlood  (thread, ~100 µs sleep_until)            → 23 000
+    //
+    // Each 0.10 s gap stage contributes ~400 normal rows.
+    // 31 gaps → 12 400 normal rows from gaps alone.
+    //
+    // Normal class  = gaps + initial(10.0s) + final(0.5s)
+    //                 12 400 + 40 000 + 2 000 = 54 400
+    //
+    // Traffic class = DoS(3×0.55s×23k) + Flood(0.55s×23k)
+    //                 37 950 + 12 650 ≈ 50 600
+    //
+    // Manipulation  = DM(11×0.48s×4k) + FDI(2×2.20s×4k) + MITM(5×0.65s×4k)
+    //                 21 120 + 17 600 + 13 000 = 51 720
+    //
+    // Timing/Protocol = Replay(3×1.0s×4k) + Seq(4×0.5s×4k) + Delay(2×1.5s×4k)
+    //                   + TimeSync(2×1.3s×4k) + MsgSupp(5.0s×2k)
+    //                   12 000 + 8 000 + 12 000 + 10 400 + 10 000 = 52 400
+
+    const double GAP = 0.10;
+
     std::vector<DatasetStage> stages;
 
-    auto add_category = [&](Scenario scenario, const std::vector<std::string>& modes, double attack_dur, double gap_dur = 0.20) {
+    auto add_category = [&](Scenario scenario, const std::vector<std::string>& modes, double attack_dur) {
         for (size_t i = 0; i < modes.size(); ++i) {
             stages.push_back({scenario, modes[i], scenario_name(scenario), attack_dur, true});
             if (i < modes.size() - 1)
-                stages.push_back({Scenario::NONE, "", "normal", gap_dur, false});
+                stages.push_back({Scenario::NONE, "", "normal", GAP, false});
         }
-        stages.push_back({Scenario::NONE, "", "normal", gap_dur, false});
+        stages.push_back({Scenario::NONE, "", "normal", GAP, false});
     };
 
-    auto add_repeated = [&](Scenario scenario, const std::string& mode, double duration, int count, double gap_dur = 0.20) {
+    auto add_repeated = [&](Scenario scenario, const std::string& mode, double duration, int count) {
         for (int i = 0; i < count; ++i) {
             stages.push_back({scenario, mode, scenario_name(scenario), duration, true});
             if (i < count - 1)
-                stages.push_back({Scenario::NONE, "", "normal", gap_dur, false});
+                stages.push_back({Scenario::NONE, "", "normal", GAP, false});
         }
-        stages.push_back({Scenario::NONE, "", "normal", gap_dur, false});
+        stages.push_back({Scenario::NONE, "", "normal", GAP, false});
     };
 
     // Initial Normal Traffic
-    stages.push_back({Scenario::NONE, "", "normal", 0.2, false});
+    stages.push_back({Scenario::NONE, "", "normal", 20.0, false});
 
-    // 1. Data Manipulation (13 Modes)
+    // 1. Data Manipulation (11 Modes → 5.28 s)
     add_category(Scenario::DATA_MANIPULATION, {
-        "scale", "offset", "negate", "noise", /*"zero", "force_max",*/ "step",
+        "scale", "offset", "negate", "noise", "step",
         "ramp", "phase_shift", "harmonic_injection",
         "phase_swap_ab", "phase_swap_ac", "fault_simulation"
-    }, 0.25);
+    }, 0.48);
 
-    // 2. Replay Attack
-    add_repeated(Scenario::REPLAY, "cycle", 1.75, 2);
+    // 2. Replay Attack (3 × 1.0 s)
+    add_repeated(Scenario::REPLAY, "cycle", 1.0, 3);
 
-    // 3. Sequence Manipulation (4 Modes)
-    add_category(Scenario::SEQUENCE_MANIPULATION, {"random", "zero", "jump", "max"}, 0.80);
+    // 3. Sequence Manipulation (4 Modes → 2.0 s)
+    add_category(Scenario::SEQUENCE_MANIPULATION, {"random", "zero", "jump", "max"}, 0.50);
 
-    // 4. DoS (3 Modes)
-    add_category(Scenario::DENIAL_OF_SERVICE, {"extreme_value_flood", "valid_sv_flood", "zero_value_flood"}, 0.20);
+    // 4. DoS (3 Modes × 0.55 s = 1.65 s @ ~23k rows/s → ~37 950 rows)
+    add_category(Scenario::DENIAL_OF_SERVICE, {"extreme_value_flood", "valid_sv_flood", "zero_value_flood"}, 0.8);
 
-    // 5. False Data Injection
-    add_repeated(Scenario::FALSE_INJECTION, "", 1.75, 2);
+    // 5. False Data Injection (2 × 2.20 s)
+    add_repeated(Scenario::FALSE_INJECTION, "", 2.20, 2);
 
-    // 6. Man-in-the-Middle (5 Modes)
-    add_category(Scenario::MAN_IN_THE_MIDDLE, {"scale", "offset", "negate", "noise", "phase_shift"}, 0.70);
+    // 6. Man-in-the-Middle (5 Modes × 0.65 s = 3.25 s)
+    add_category(Scenario::MAN_IN_THE_MIDDLE, {"scale", "offset", "negate", "noise", "phase_shift"}, 0.65);
 
-    // 7. Packet Flooding
-    stages.push_back({Scenario::PACKET_FLOODING, "", "packet_flooding", 0.4, true});
-    stages.push_back({Scenario::NONE, "", "normal", 0.20, false});
+    // 7. Packet Flooding (0.55 s @ ~23k rows/s → ~12 650 rows;
+    //                      total Traffic: 37 950 + 12 650 ≈ 50 600)
+    stages.push_back({Scenario::PACKET_FLOODING, "", "packet_flooding", 1.6, true});
+    stages.push_back({Scenario::NONE, "", "normal", GAP, false});
 
-    // 8. Delay Attack
-    add_repeated(Scenario::DELAY, "fixed", 2.0, 2);
+    // 8. Delay Attack (2 × 1.5 s)
+    add_repeated(Scenario::DELAY, "fixed", 1.5, 2);
 
-    // 9. Time Synchronization Attack
-    stages.push_back({Scenario::TIME_SYNC_ATTACK, "", "time_sync_attack", 1.75, true});
-    stages.push_back({Scenario::NONE, "", "normal", 0.20, false});
-    stages.push_back({Scenario::TIME_SYNC_ATTACK, "", "time_sync_attack", 1.75, true});
+    // 9. Time Synchronization Attack (2 × 1.3 s)
+    stages.push_back({Scenario::TIME_SYNC_ATTACK, "", "time_sync_attack", 1.3, true});
+    stages.push_back({Scenario::NONE, "", "normal", GAP, false});
+    stages.push_back({Scenario::TIME_SYNC_ATTACK, "", "time_sync_attack", 1.3, true});
 
-    // 10. Msg Suppression Attack (8 seconds)
-    stages.push_back({Scenario::MSG_SUPPRESSION, "", "msg_suppression", 8.0, true});
+    // 10. Msg Suppression Attack (5.0 s)
+    stages.push_back({Scenario::MSG_SUPPRESSION, "", "msg_suppression", 5.0, true});
 
     // Final Normal Traffic
-    stages.push_back({Scenario::NONE, "", "normal", 0.20, false});
+    stages.push_back({Scenario::NONE, "", "normal", 0.5, false});
 
     return stages;
 }
@@ -135,6 +161,27 @@ void reset_stage_state(DatasetRuntime& rt, const DatasetStage& stage) {
     rt.per_frame_label.clear();
 }
 
+std::string classify_scenario(Scenario s, bool attack) {
+    if (!attack) return "Normal";
+    switch (s) {
+        case Scenario::FALSE_INJECTION:
+        case Scenario::MAN_IN_THE_MIDDLE:
+        case Scenario::DATA_MANIPULATION:
+            return "Manipulation";
+        case Scenario::DENIAL_OF_SERVICE:
+        case Scenario::PACKET_FLOODING:
+            return "Traffic";
+        case Scenario::REPLAY:
+        case Scenario::DELAY:
+        case Scenario::MSG_SUPPRESSION:
+        case Scenario::TIME_SYNC_ATTACK:
+        case Scenario::SEQUENCE_MANIPULATION:
+            return "Timing/Protocol";
+        default:
+            return "";
+    }
+}
+
 void add_data_manipulation_frame(const DatasetStage& stage, const Config& cfg,
                                  DatasetRuntime& rt, const L2Fields& fields,
                                  std::vector<OutFrame>& out) {
@@ -169,12 +216,17 @@ void add_data_manipulation_frame(const DatasetStage& stage, const Config& cfg,
         frame = build_l2_frame_from_fields(fields, mutated, fields.apdu.smpCnt);
     }
 
-    out.push_back({std::move(frame), make_csv_row(fields, stage.label, mutated)});
+    out.push_back({std::move(frame), [&]() {
+        CsvRow r = make_csv_row(fields, stage.label, mutated);
+        r.classification = classify_scenario(stage.scenario, stage.attack);
+        return r;
+    }()});
     ++rt.dm_packet_counter;
 }
 
 void add_false_injection_frame(const L2Fields& fields,
-                               std::vector<OutFrame>& out) {
+                               std::vector<OutFrame>& out,
+                               const std::string& classification) {
     int smp_rate_val = fields.apdu.smpRate > 0 ? fields.apdu.smpRate : 80;
     double angle = 2.0 * M_PI * (fields.apdu.smpCnt % smp_rate_val) / smp_rate_val;
     float i_peak = 141.4f;
@@ -198,51 +250,11 @@ void add_false_injection_frame(const L2Fields& fields,
                                            std::nullopt, 1);
     }
 
-    out.push_back({std::move(frame), make_csv_row(fields, "false_injection", sine_samples)});
-}
-
-void add_dos_frames(const DatasetStage& stage, const Config& cfg, DatasetRuntime& rt,
-                    const L2Fields& fields,
-                    std::vector<OutFrame>& out) {
-    int burst = rand_int(3, 20);
-    int cur_smp_cnt = fields.apdu.smpCnt >= 0 ? fields.apdu.smpCnt : 0;
-    for (int i = 0; i < burst; ++i) {
-        std::vector<uint8_t> frame;
-        CsvRow row;
-        row.source = cfg.src_mac;
-        row.destination = cfg.dst_mac;
-        row.type = "0x88ba";
-        row.appId = std::to_string(cfg.app_id);
-        row.svID = cfg.sv_id;
-        row.datSet = cfg.dat_set;
-        row.confRev = "1";
-        row.smpSynch = "2";
-        row.smpRate = std::to_string(cfg.smp_rate);
-        row.attack = stage.label;
-        if (stage.mode == "malformed_flood") {
-            frame = build_malformed_frame(cfg);
-            row.smpCnt = "N/A";
-            row.length = std::to_string(frame.size());
-            for (size_t j = 0; j < 8; ++j)
-                row.channels[j] = "N/A";
-        } else if (stage.mode == "zero_value_flood") {
-            std::vector<float> vals(8, 0.0f);
-            frame = build_l2_frame_from_fields(fields, vals, cur_smp_cnt);
-            row.smpCnt = std::to_string(cur_smp_cnt);
-            row.length = std::to_string(frame.size());
-            for (size_t j = 0; j < 8; ++j)
-                row.channels[j] = "0.000";
-        } else {
-            std::vector<float> vals(8, random_choice(std::vector<float>{100.0f, 141.4f, 99999.0f}));
-            frame = build_l2_frame_from_fields(fields, vals, cur_smp_cnt);
-            row.smpCnt = std::to_string(cur_smp_cnt);
-            row.length = std::to_string(frame.size());
-            for (size_t j = 0; j < 8; ++j)
-                row.channels[j] = float_to_string(vals[j]);
-        }
-        row.refrTm = timestamp_to_string(current_timestamp_float());
-        out.push_back({std::move(frame), std::move(row)});
-    }
+    out.push_back({std::move(frame), [&]() {
+        CsvRow r = make_csv_row(fields, "false_injection", sine_samples);
+        r.classification = classification;
+        return r;
+    }()});
 }
 
 void run_dataset_generator(const Config& cfg) {
@@ -256,6 +268,13 @@ void run_dataset_generator(const Config& cfg) {
         return;
     }
 
+    pcap_t* flood_handle = pcap_open_live(cfg.forward_iface.c_str(), 65535, 1, 1, errbuf);
+    if (!flood_handle) {
+        std::cerr << "[error] failed to open flood device: " << errbuf << std::endl;
+        pcap_close(forward_handle);
+        return;
+    }
+
     std::unique_ptr<CsvLogger> logger;
     if (cfg.enable_csv) logger = std::make_unique<CsvLogger>(cfg.csv_path, cfg.csv_queue_size);
 
@@ -263,16 +282,122 @@ void run_dataset_generator(const Config& cfg) {
     if (!capture_handle) {
         std::cerr << "[error] failed to open capture device: " << errbuf << std::endl;
         pcap_close(forward_handle);
+        pcap_close(flood_handle);
         return;
     }
 
-    std::cout << "[dataset] custom schedule: initial=0.2s, DM=14×0.25s, replay=2×1.75s, seq=4×0.80s, dos=3×0.20s, fdi=2×1.75s, mitm=5×0.70s, flood=0.4s, delay=2×2.0s, timesync=2×1.75s, msg_suppress=6.0s\n";
+    std::cout << "[dataset] balanced schedule: initial=10.0s, DM=11x0.48s, replay=3x1.0s, seq=4x0.50s, dos=3x0.55s, fdi=2x2.20s, mitm=5x0.65s, flood=0.55s, delay=2x1.5s, timesync=2x1.3s, msg_suppress=5.0s, final=0.5s\n";
     std::cout << "[dataset] stages=" << stages.size() << " total=" << total_sec << "s\n";
     std::cout << "[dataset] capture=" << cfg.capture_iface << "\n";
     std::cout << "[dataset] forward=" << cfg.forward_iface << "\n";
     if (cfg.enable_csv) std::cout << "[dataset] csv=" << cfg.csv_path << "\n";
 
     DatasetRuntime rt;
+
+    // ── Flood thread infrastructure (DoS / PacketFlooding) ──────────────
+    std::thread flood_thread;
+    std::atomic<bool> flood_active{false};
+    bool flood_running = false;
+    struct { std::mutex mtx; L2Fields fields; bool valid = false; } flood_template;
+
+    auto start_dos_flood = [&](const std::string& mode, const std::string& label) {
+        flood_thread = std::thread([&, mode, label]() {
+            int local_smp = 0;
+            CsvRow row;
+            row.source = cfg.src_mac;
+            row.destination = cfg.dst_mac;
+            row.type = "0x88ba";
+            row.appId = std::to_string(cfg.app_id);
+            row.confRev = "1";
+            row.smpSynch = "2";
+            row.smpRate = std::to_string(cfg.smp_rate);
+            row.attack = label;
+            row.classification = "Traffic";
+            auto next = std::chrono::steady_clock::now();
+            while (flood_active) {
+                std::vector<uint8_t> frame;
+                std::vector<float> vals(8, 0.0f);
+                int cur_smp = local_smp;
+                if (mode == "zero_value_flood") {
+                } else if (mode == "extreme_value_flood") {
+                    vals.assign(8, 99999.0f);
+                } else {
+                    float value = random_choice(std::vector<float>{100.0f, 141.4f, 99999.0f});
+                    vals.assign(8, value);
+                }
+                frame = build_synthetic_frame(cfg.src_mac, cfg.dst_mac, cfg.app_id,
+                                              cur_smp, vals,
+                                              SV_ETHERTYPE, cfg.sv_id, cfg.dat_set, cfg.smp_rate);
+                local_smp = (local_smp + 1) % SV_WRAP_DEFAULT;
+                row.length = std::to_string(frame.size());
+                row.svID = cfg.sv_id;
+                row.datSet = cfg.dat_set;
+                row.smpCnt = std::to_string(cur_smp);
+                row.refrTm = timestamp_to_string(current_timestamp_float());
+                for (size_t j = 0; j < 8; ++j)
+                    row.channels[j] = j < vals.size() ? float_to_string(vals[j]) : "0.000";
+                send_frame(flood_handle, frame, logger.get(), row);
+                next += std::chrono::microseconds(80);
+                std::this_thread::sleep_until(next);
+            }
+        });
+    };
+
+    auto start_packet_flood = [&](const std::string& label) {
+        std::lock_guard<std::mutex> lk(flood_template.mtx);
+        L2Fields tmpl = flood_template.fields;
+        bool valid = flood_template.valid;
+        flood_thread = std::thread([&, tmpl, valid, label]() {
+            if (!valid) return;
+            int cnt = tmpl.apdu.smpCnt;
+            CsvRow base_row;
+            base_row.source = tmpl.src_mac;
+            base_row.destination = tmpl.dst_mac;
+            base_row.type = "0x88ba";
+            base_row.appId = std::to_string(tmpl.app_id);
+            base_row.length = std::to_string(tmpl.frame.size());
+            base_row.svID = tmpl.apdu.svID;
+            base_row.datSet = tmpl.apdu.datSet;
+            base_row.confRev = value_or_na(tmpl.apdu.confRev);
+            base_row.smpSynch = value_or_na(tmpl.apdu.smpSynch);
+            base_row.smpRate = value_or_na(tmpl.apdu.smpRate);
+            base_row.attack = label;
+            base_row.classification = "Traffic";
+            for (size_t i = 0; i < base_row.channels.size(); ++i)
+                base_row.channels[i] = i < tmpl.apdu.samples.size() ? float_to_string(tmpl.apdu.samples[i]) : "N/A";
+            auto next = std::chrono::steady_clock::now();
+            while (flood_active) {
+                cnt = (cnt + 1) % SV_WRAP_DEFAULT;
+                auto ts_bytes = make_timestamp_hires();
+                L2Fields mod = tmpl;
+                mod.apdu.smpCnt = cnt;
+                mod.apdu.refrTm_bytes = ts_bytes;
+                auto dup = build_l2_frame_from_fields(mod, samples_from_fields(tmpl), cnt);
+                uint32_t secs = (static_cast<uint32_t>(ts_bytes[0]) << 24) |
+                                (static_cast<uint32_t>(ts_bytes[1]) << 16) |
+                                (static_cast<uint32_t>(ts_bytes[2]) <<  8) |
+                                 static_cast<uint32_t>(ts_bytes[3]);
+                uint32_t frac24 = (static_cast<uint32_t>(ts_bytes[4]) << 16) |
+                                  (static_cast<uint32_t>(ts_bytes[5]) <<  8) |
+                                   static_cast<uint32_t>(ts_bytes[6]);
+                double ts = static_cast<double>(secs) + static_cast<double>(frac24) / 16777216.0;
+                CsvRow copy_row = base_row;
+                copy_row.smpCnt = std::to_string(cnt);
+                copy_row.refrTm = timestamp_to_string(ts);
+                copy_row.length = std::to_string(dup.size());
+                send_frame(flood_handle, dup, logger.get(), copy_row);
+                next += std::chrono::microseconds(80);
+                std::this_thread::sleep_until(next);
+            }
+        });
+    };
+
+    auto stop_flood = [&]() {
+        flood_active = false;
+        if (flood_thread.joinable()) flood_thread.join();
+        flood_running = false;
+    };
+
     size_t stage_index = 0;
     auto start = std::chrono::high_resolution_clock::now();
     auto stage_start = start;
@@ -285,8 +410,32 @@ void run_dataset_generator(const Config& cfg) {
         auto now = std::chrono::high_resolution_clock::now();
         double stage_elapsed = std::chrono::duration<double>(now - stage_start).count();
         if (stage_elapsed >= stages[stage_index].duration_sec) {
+            // Stop flood thread if leaving a DoS/PacketFlooding stage
+            bool was_flood = flood_running;
+            if (flood_running) stop_flood();
+            // Drain stale captured packets accumulated in Npcap kernel buffer during flood
+            if (was_flood) {
+                struct pcap_pkthdr* dhdr;
+                const uint8_t* ddata;
+                int drain = 0;
+                while (pcap_next_ex(capture_handle, &dhdr, &ddata) > 0 && drain < 5000)
+                    ++drain;
+            }
             ++stage_index;
             if (stage_index >= stages.size()) break;
+            // Start flood thread if entering a DoS/PacketFlooding stage
+            if (stage_index < stages.size()) {
+                const auto& next_stage = stages[stage_index];
+                if (next_stage.scenario == Scenario::DENIAL_OF_SERVICE) {
+                    flood_active = true;
+                    flood_running = true;
+                    start_dos_flood(next_stage.mode, next_stage.label);
+                } else if (next_stage.scenario == Scenario::PACKET_FLOODING) {
+                    flood_active = true;
+                    flood_running = true;
+                    start_packet_flood(next_stage.label);
+                }
+            }
             stage_start = now;
             reset_stage_state(rt, stages[stage_index]);
             std::cout << "[dataset] stage " << stage_index << "/" << (stages.size() - 1)
@@ -311,13 +460,23 @@ void run_dataset_generator(const Config& cfg) {
             continue;
         }
 
+        // Update flood template for packet flooding
+        {
+            std::lock_guard<std::mutex> lk(flood_template.mtx);
+            flood_template.fields = fields;
+            flood_template.valid = true;
+        }
+
         const DatasetStage& stage = stages[stage_index];
+        std::string classification = classify_scenario(stage.scenario, stage.attack);
         std::vector<OutFrame> out_frames;
 
         if (!stage.attack) {
             rt.replay_buffer.push_back(fields.frame);
             if (rt.replay_buffer.size() > 500) rt.replay_buffer.pop_front();
-            out_frames.push_back({fields.frame, make_csv_row(fields, "normal")});
+            CsvRow r = make_csv_row(fields, "normal");
+            r.classification = classification;
+            out_frames.push_back({fields.frame, std::move(r)});
         } else if (stage.scenario == Scenario::DATA_MANIPULATION) {
             add_data_manipulation_frame(stage, cfg, rt, fields, out_frames);
         } else if (stage.scenario == Scenario::REPLAY) {
@@ -330,8 +489,12 @@ void run_dataset_generator(const Config& cfg) {
                 std::vector<uint8_t> replay_frame = rt.replay_snapshot[rt.replay_cursor];
                 rt.replay_cursor = (rt.replay_cursor + 1) % rt.replay_snapshot.size();
                 CsvRow row;
-                if (!make_csv_row_from_packet(replay_frame.data(), replay_frame.size(), stage.label, row))
+                parse_l2_fields(replay_frame.data(), replay_frame.size(), fields, true);
+                if (!fields.apdu.samples.empty())
+                    row = make_csv_row(fields, stage.label, fields.apdu.samples);
+                else
                     row = make_csv_row(fields, stage.label);
+                row.classification = classification;
                 out_frames.push_back({std::move(replay_frame), std::move(row)});
             } else {
                 ++dropped;
@@ -350,11 +513,16 @@ void run_dataset_generator(const Config& cfg) {
             if (!patch_smp_cnt(frame, fields, next)) {
                 frame = build_l2_frame_from_fields(fields, samples_from_fields(fields), next);
             }
-            out_frames.push_back({std::move(frame), make_csv_row(fields, stage.label)});
+            out_frames.push_back({std::move(frame), [&]() {
+                CsvRow r = make_csv_row(fields, stage.label);
+                r.classification = classification;
+                return r;
+            }()});
         } else if (stage.scenario == Scenario::DENIAL_OF_SERVICE) {
-            add_dos_frames(stage, cfg, rt, fields, out_frames);
+            ++dropped;
+            continue;
         } else if (stage.scenario == Scenario::FALSE_INJECTION) {
-            add_false_injection_frame(fields, out_frames);
+            add_false_injection_frame(fields, out_frames, classification);
         } else if (stage.scenario == Scenario::MAN_IN_THE_MIDDLE) {
             auto samples = mutate_samples(samples_from_fields(fields), stage.mode,
                                            rand_real(0.7, 1.3),
@@ -371,30 +539,23 @@ void run_dataset_generator(const Config& cfg) {
                 fields.src_mac = mac_to_string(rt.spoof_mac->data());
             }
             if (patch_samples(frame, fields, samples)) {
-                out_frames.push_back({std::move(frame), make_csv_row(fields, stage.label, samples)});
+                CsvRow r = make_csv_row(fields, stage.label, samples);
+                r.classification = classification;
+                out_frames.push_back({std::move(frame), std::move(r)});
             } else {
-                out_frames.push_back({build_l2_frame_from_fields(fields, samples, fields.apdu.smpCnt, rt.spoof_mac), make_csv_row(fields, stage.label, samples)});
+                CsvRow r = make_csv_row(fields, stage.label, samples);
+                r.classification = classification;
+                out_frames.push_back({build_l2_frame_from_fields(fields, samples, fields.apdu.smpCnt, rt.spoof_mac), std::move(r)});
             }
         } else if (stage.scenario == Scenario::PACKET_FLOODING) {
-            CsvRow orig_row = make_csv_row(fields, stage.label);
-            out_frames.push_back({fields.frame, orig_row});
-            int burst = rand_int(4, 12);
-            for (int i = 1; i <= burst; ++i) {
-                int cnt = (fields.apdu.smpCnt + i) % SV_WRAP_DEFAULT;
-                auto dup = fields.frame;
-                if (!patch_smp_cnt(dup, fields, cnt)) {
-                    dup = build_l2_frame_from_fields(fields, samples_from_fields(fields), cnt);
-                }
-                CsvRow copy_row = orig_row;
-                copy_row.smpCnt = std::to_string(cnt);
-                out_frames.push_back({std::move(dup), std::move(copy_row)});
-            }
+            ++dropped;
+            continue;
         } else if (stage.scenario == Scenario::DELAY) {
             rt.delay_queue.push_back({
                 std::chrono::high_resolution_clock::now() +
                     std::chrono::milliseconds(cfg.delay_ms),
                 fields.frame,
-                make_csv_row(fields, stage.label)});
+                [&]() { CsvRow r = make_csv_row(fields, stage.label); r.classification = classification; return r; }()});
 
             auto now = std::chrono::high_resolution_clock::now();
             while (!rt.delay_queue.empty() && rt.delay_queue.front().release_at <= now) {
@@ -415,9 +576,11 @@ void run_dataset_generator(const Config& cfg) {
             }
             int skew_ms = rand_int(1, 2);
             patch_refr_tm(frame, fields, skew_ms, true);
-            fields.apdu.refrTm += static_cast<double>(skew_ms) / 1000.0;
-            fields.apdu.timeQuality |= 0xC0;
-            out_frames.push_back({std::move(frame), make_csv_row(fields, stage.label)});
+            out_frames.push_back({std::move(frame), [&]() {
+                CsvRow r = make_csv_row(fields, stage.label);
+                r.classification = classification;
+                return r;
+            }()});
         } else if (stage.scenario == Scenario::MSG_SUPPRESSION) {
             if (rt.msg_suppress_drop_remaining > 0) {
                 --rt.msg_suppress_drop_remaining;
@@ -428,10 +591,18 @@ void run_dataset_generator(const Config& cfg) {
                 ++dropped;
                 continue;
             } else if (rt.msg_suppress_mark_next) {
-                out_frames.push_back({fields.frame, make_csv_row(fields, "msg_suppression")});
+                out_frames.push_back({fields.frame, [&]() {
+                    CsvRow r = make_csv_row(fields, "msg_suppression");
+                    r.classification = classification;
+                    return r;
+                }()});
                 rt.msg_suppress_mark_next = false;
             } else if (rt.msg_suppress_forward_remaining > 0) {
-                out_frames.push_back({fields.frame, make_csv_row(fields, "normal")});
+                out_frames.push_back({fields.frame, [&]() {
+                    CsvRow r = make_csv_row(fields, "normal");
+                    r.classification = classification;
+                    return r;
+                }()});
                 --rt.msg_suppress_forward_remaining;
                 if (rt.msg_suppress_forward_remaining == 0) {
                     rt.msg_suppress_drop_remaining = rand_int(5, 10);
@@ -458,6 +629,8 @@ void run_dataset_generator(const Config& cfg) {
         }
     }
 
+    stop_flood();
+    pcap_close(flood_handle);
     pcap_close(capture_handle);
     pcap_close(forward_handle);
     if (logger) {
