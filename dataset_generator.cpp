@@ -83,7 +83,7 @@ std::vector<DatasetStage> build_dataset_schedule() {
     };
 
     // Initial Normal Traffic
-    stages.push_back({Scenario::NONE, "", "normal", 20.0, false});
+    stages.push_back({Scenario::NONE, "", "normal", 10.0, false});
 
     // 1. Data Manipulation (11 Modes → 5.28 s)
     add_category(Scenario::DATA_MANIPULATION, {
@@ -125,6 +125,10 @@ std::vector<DatasetStage> build_dataset_schedule() {
 
     // Final Normal Traffic
     stages.push_back({Scenario::NONE, "", "normal", 0.5, false});
+
+    // ── Repeat schedule for second round (doubles dataset, preserves 4-class balance) ──
+    auto first_pass = stages;
+    stages.insert(stages.end(), first_pass.begin(), first_pass.end());
 
     return stages;
 }

@@ -37,16 +37,16 @@ struct RandomRuntime {
 
 // ── Attack bag: each scenario is equally likely ────────────────────────────
 static std::vector<Scenario> g_attack_bag = {
-    // Scenario::DATA_MANIPULATION,
+    Scenario::DATA_MANIPULATION,
     Scenario::DENIAL_OF_SERVICE,
-    // Scenario::FALSE_INJECTION,
-    // Scenario::REPLAY,
+    Scenario::FALSE_INJECTION,
+    Scenario::REPLAY,
     Scenario::PACKET_FLOODING,
-    // Scenario::TIME_SYNC_ATTACK,
-    // Scenario::MSG_SUPPRESSION,
-    // Scenario::DELAY,
-    // Scenario::SEQUENCE_MANIPULATION,
-    // Scenario::MAN_IN_THE_MIDDLE, 
+    Scenario::TIME_SYNC_ATTACK,
+    Scenario::MSG_SUPPRESSION,
+    Scenario::DELAY,
+    Scenario::SEQUENCE_MANIPULATION,
+    Scenario::MAN_IN_THE_MIDDLE, 
     // Scenario::MAC_ARP_FLOODING,
 };
 
@@ -57,15 +57,15 @@ static const std::unordered_map<Scenario, std::vector<std::pair<std::string, std
     { Scenario::DATA_MANIPULATION, {
         {"scale", "dm_scale"},
         {"offset", "dm_offset"},
-        // {"zero", "dm_zero"},
+        
         {"negate", "dm_negate"},
         {"noise", "dm_noise"},
-        // {"force_max", "dm_force_max"},
+        
         {"fault_simulation", "dm_fault"},
         {"step", "dm_step"},
         {"ramp", "dm_ramp"},
         {"phase_shift", "dm_phase_shift"},
-        // {"fake_sine", "dm_fake_sine"},
+        
         {"harmonic_injection", "dm_harmonic"},
         {"phase_swap_ab", "dm_swap_ab"},
         {"phase_swap_ac", "dm_swap_ac"},
@@ -82,7 +82,7 @@ static const std::unordered_map<Scenario, std::vector<std::pair<std::string, std
         {"fixed", "delay"},
     }},
     { Scenario::SEQUENCE_MANIPULATION, {
-        // {"rollback", "seq_rollback"},
+        
         {"jump", "seq_jump"},
         {"zero", "seq_zero"},
         {"random", "seq_random"},
@@ -123,7 +123,7 @@ static double attack_duration_sec(const AttackVariant& atk) {
     switch (atk.scenario) {
         case Scenario::DENIAL_OF_SERVICE:   return rand_real(0.5, 2);
         case Scenario::PACKET_FLOODING:     return rand_real(0.5, 2);
-        // case Scenario::MAC_ARP_FLOODING:    return rand_real(0.025, 0.06);
+       
         case Scenario::MSG_SUPPRESSION:     return rand_real(0.5, 4);
         default: return rand_real(1, 2);
     }

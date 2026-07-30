@@ -7,6 +7,58 @@ Three tools in one project:
 - **random_attacker** — random/cycling attack phases against live SV streams
 - **dataset_generator** — produces balanced 4-class datasets with a fixed schedule
 
+## High-Level Attack Pipeline
+
+```mermaid
+flowchart TD
+    subgraph Capture["Capture & Parse"]
+        direction TB
+        A[SV Frame from\nNetwork Interface] -->|pcap_next_ex| B[Parse L2 Header\nMAC, EtherType, VLAN]
+        B --> D[Extract Fields\nsvID, smpCnt, 8 samples,\nrefrTm, smpSynch, quality]
+    end
+
+    subgraph Schedule["Scheduling & Decision"]
+        direction TB
+        D --> E{AttackScheduler\nor ModeScheduler}
+        E -->|Normal Window| F[Forward Unmodified\n+ Log as Normal]
+        E -->|Attack Window| G{Select Attack}
+    end
+
+    subgraph Manip["Manipulation Attacks"]
+        direction TB
+        G -->|data_manipulation| H1[Data Manipulation\n14 sub-modes\nscale, offset, noise...]
+        G -->|false_injection| H2[False Injection\nSynthetic sine-wave\nfault samples]
+        G -->|man_in_the_middle| H3[Man-in-the-Middle\nMutated samples +\nspoofed src MAC]
+    end
+
+    subgraph Traffic["Traffic Attacks"]
+        direction TB
+        G -->|denial_of_service| I1[DoS\n3 sub-modes\nvalid/zero/extreme flood]
+        G -->|packet_flooding| I2[Packet Flooding\nRate amplification\nN copies per frame]
+        G -->|mac_arp_flooding| I3[MAC ARP Flooding\nCAM table exhaustion\nrandom src MACs]
+    end
+
+    subgraph Timing["Timing / Protocol Attacks"]
+        direction TB
+        G -->|replay| J1[Replay\n4 sub-modes\ncycle/newest/oldest/random]
+        G -->|sequence_manipulation| J2[Seq Manipulation\n5 sub-modes\nrollback/jump/zero/random/max]
+        G -->|delay| J3[Delay\n2 sub-modes\nfixed/random buffer]
+        G -->|time_sync_attack| J4[Time Sync Attack\nCorrupt smpSynch\nskew refrTm]
+        G -->|msg_suppression| J5[Msg Suppression\nBurst drop pattern]
+    end
+
+    subgraph Output["Output Layer"]
+        direction TB
+        F --> K[Forward via\npcap_sendpacket]
+        H1 & H2 & H3 --> K
+        J1 & J2 & J3 & J4 & J5 --> K
+        I1 & I2 & I3 --> L[Dedicated Flood\nThread - synthetic\nframe generation]
+        L --> M[High-rate\npcap_sendpacket]
+        K & M --> N[Async CSV Logger\nBackground thread\n2000-row batches]
+        N --> O[CSV File\n23 columns with\nattack label &\n4-class classification]
+    end
+```
+
 ## Performance
 
 - **Expected throughput**: 95%+ of incoming packets (vs 36% in Python)
@@ -109,28 +161,28 @@ Usage: sv_attacker [options]
 
 ```powershell
 # Basic forwarding for 30 seconds
-.\Release\sv_attacker.exe --duration 30
+.\sv_attacker.exe --duration 30
 
 # Run a specific attack
-.\Release\sv_attacker.exe --scenario data_manipulation --duration 30
+.\sv_attacker.exe --scenario data_manipulation --duration 30
 
 # Attack on a percentage of packets
-.\Release\sv_attacker.exe --scenario data_manipulation --attack-percent 40 --duration 30
+.\sv_attacker.exe --scenario data_manipulation --attack-percent 40 --duration 30
 
 # Pick a random attack
-.\Release\sv_attacker.exe --random-attack --duration 30
+.\sv_attacker.exe --random-attack --duration 30
 
 # Specify interfaces
-.\Release\sv_attacker.exe --iface "\Device\NPF_{...}" --forward-iface "\Device\NPF_{...}" --duration 20
+.\sv_attacker.exe --iface "\Device\NPF_{DAF02E72-9012-41C6-A703-E0EB79CAAF7F}" --forward-iface "\Device\NPF_{5CD374DE-2673-4EEF-99DE-15A3C15FF387}" --duration 20
 
 # List available interfaces
-.\Release\sv_attacker.exe --list-interfaces
+.\sv_attacker.exe --list-interfaces
 
 # Disable CSV logging (faster)
-.\Release\sv_attacker.exe --duration 30 --no-csv
+.\sv_attacker.exe --duration 30 --no-csv
 
 # Cycle through all sub-modes
-.\Release\sv_attacker.exe --scenario data_manipulation --mode-cycle --duration 60
+.\sv_attacker.exe --scenario data_manipulation --mode-cycle --duration 60
 ```
 
 ---
